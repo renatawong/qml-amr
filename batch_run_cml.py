@@ -11,16 +11,20 @@ args = parser.parse_args()
 if args.shortlist:
     drugs_list = shortlist
 else:
-    drugs_list = os.listdir("dataset/by_antibiotic")
+    # Every tested antibiotic (AST_code) in the corrected labels from the preprocessing notebook.
+    import pandas as pd
+    from amr_code_fixes import CORRECTED_DIR, LABELS_FILE
+    codes = pd.read_csv(CORRECTED_DIR / LABELS_FILE, usecols=["AST_code"])["AST_code"]
+    drugs_list = [f"{code}.csv" for code in sorted(codes.dropna().unique())]
 
 for filename in drugs_list:
 
     drug = filename.replace(".csv", "")
-    result_raw = subprocess.run(f"python ./classical_ml_pipeline.py -d {drug} --dup 1", shell=True, capture_output=True, text=True).stdout.strip()
-    result_over = subprocess.run(f"python ./classical_ml_pipeline.py -d {drug} -o 1 --dup 1", shell=True, capture_output=True, text=True).stdout.strip()
-    result_under = subprocess.run(f"python ./classical_ml_pipeline.py -d {drug} -u 1 --dup 1", shell=True, capture_output=True, text=True).stdout.strip()
-    result_raw11 = subprocess.run(f"python ./classical_ml_pipeline.py -d {drug} --reduce 1 --dup 1", shell=True, capture_output=True, text=True).stdout.strip()
-    result_over11 = subprocess.run(f"python ./classical_ml_pipeline.py -d {drug} -o 1 --reduce 1 --dup 1", shell=True, capture_output=True, text=True).stdout.strip()
-    result_under11 = subprocess.run(f"python ./classical_ml_pipeline.py -d {drug} -u 1 --reduce 1 --dup 1", shell=True, capture_output=True, text=True).stdout.strip()
-    with open(f"CML Results/{drug}.txt", "w+") as file:
+    result_raw = subprocess.run(f"python ./classical_ml_pipeline.py -d {drug}", shell=True, capture_output=True, text=True).stdout.strip()
+    result_over = subprocess.run(f"python ./classical_ml_pipeline.py -d {drug} -o 1", shell=True, capture_output=True, text=True).stdout.strip()
+    result_under = subprocess.run(f"python ./classical_ml_pipeline.py -d {drug} -u 1", shell=True, capture_output=True, text=True).stdout.strip()
+    result_raw11 = subprocess.run(f"python ./classical_ml_pipeline.py -d {drug} --reduce 1", shell=True, capture_output=True, text=True).stdout.strip()
+    result_over11 = subprocess.run(f"python ./classical_ml_pipeline.py -d {drug} -o 1 --reduce 1", shell=True, capture_output=True, text=True).stdout.strip()
+    result_under11 = subprocess.run(f"python ./classical_ml_pipeline.py -d {drug} -u 1 --reduce 1", shell=True, capture_output=True, text=True).stdout.strip()
+    with open(f"CML Results/{drug.replace('/', '')}.txt", "w+") as file:
         file.write(f"{result_raw}\n{result_over}\n{result_under}\n{result_raw11}\n{result_over11}\n{result_under11}")

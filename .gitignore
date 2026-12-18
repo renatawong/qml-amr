@@ -8,3 +8,5 @@ QML Models/
 QML Results/
 QShapley/
 reduced_dataset_features.csv
+Predictions/
+__pycache__/

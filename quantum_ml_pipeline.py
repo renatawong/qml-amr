@@ -2,7 +2,7 @@
 # coding: utf-8
 import argparse
 parser = argparse.ArgumentParser(description="Quantum ML pipeline for learning antimicrobial resistance on patient EHR")
-parser.add_argument("-d", "--drug", type=str, help="Drug code to learn on")
+parser.add_argument("-d", "--drug", type=str, help="Tested antibiotic (AST_code) to learn on")
 parser.add_argument("-s", "--autosave", type=bool, default=True, help="Save to file with the model code?")
 parser.add_argument("-r", "--resample", type=bool, default=False, help="Resample to a smaller dataset?")
 parser.add_argument("-u", "--undersample", type=bool, default=False, help="Undersample using Imbalanced Learn?")
@@ -11,7 +11,6 @@ parser.add_argument("-c", "--count", type=int, default=5000, help="Number of sam
 parser.add_argument("-f", "--featuremap", type=str, default="efficientsu2", help="Which featuremap to use?")
 parser.add_argument("-t", "--continuetraining", type=bool, default=False, help="Continue model training?")
 parser.add_argument("-g", "--gpuaccel", type=bool, default=False, help="Use a GPU accelerated sampler?")
-parser.add_argument("--dup", type=bool, default=False, help="Use duplicate patients?")
 parser.add_argument("--debug", type=bool, default=False, help="Show all debug print statements?")
 parser.add_argument("-v", "--verbose", type=bool, default=False, help="Show verbose status messages?")
 
@@ -23,16 +22,17 @@ DEBUG = args.debug
 
 
 import pandas as pd
+from amr_code_fixes import (
+    build_preprocessor, comorbidity_columns, fit_model, load_corrected_cohort, load_patient_split,
+    make_sampler, predictor_columns, split_cohort,
+)
 FEATURE_MAP = args.featuremap
-dataset_code = f"dataset/by_antibiotic"
 if FEATURE_MAP != "amplitude":
-    dataset_code += "_12comorbdims"
     features = 20
 else:
     features = 521
-if args.dup:
-    dataset_code += "_dup"
-dataset = pd.read_csv(f"{dataset_code}/{args.drug}.csv")
+# Rows for this tested antibiotic (AST_code), built by data-preprocessing-pipeline.ipynb.
+dataset = load_corrected_cohort(args.drug)
 
 if VERBOSE:
     print("loaded dataset! (1/9)")
@@ -48,7 +48,7 @@ if DEBUG:
 
 
 AUTO_SAVE = args.autosave
-MODEL_CODE = f"{args.drug}_{features}features_{FEATURE_MAP}map_realamplitudes3reps"
+MODEL_CODE = f"{args.drug.replace('/', '')}_{features}features_{FEATURE_MAP}map_realamplitudes3reps"
 RESAMPLE = args.resample
 SAMPLES = args.count
 OVERSAMPLE = args.oversample
@@ -70,87 +70,29 @@ GPU_ACCEL = args.gpuaccel
 if GPU_ACCEL:
     MODEL_CODE += "_gpu"
 
-if args.dup:
-    MODEL_CODE += "_dup"
 # In[ ]:
 
 
 import numpy as np
-from sklearn.model_selection import train_test_split
-from sklearn.preprocessing import OrdinalEncoder, MinMaxScaler
-from sklearn.decomposition import PCA
-from imblearn.under_sampling import RandomUnderSampler
-from imblearn.over_sampling import SMOTENC
-from sklearn.utils import resample
-from sklearn.compose import ColumnTransformer
-scaler = MinMaxScaler(feature_range=(-np.pi, np.pi))
-cat_cols = list(dataset.drop(columns=['Unnamed: 0', 'anon_id','order_time_jittered_utc_shifted', 'resistant','adi_score','nursing_home_visit_culture', 'last_dose_to_culture','procedure_days_culture']).columns)
-if UNDERSAMPLE:
-    rs = RandomUnderSampler(sampling_strategy=1)
 
-if OVERSAMPLE:
-    
-    rs = SMOTENC(categorical_features=cat_cols, sampling_strategy=1)
+# Fix 2: split by patient first, using the saved split shared with the classical
+# model. Encoding, PCA, scaling to [-pi, pi] and balancing are fitted on
+# training rows only, inside fit_model.
+train, test = split_cohort(dataset, load_patient_split())
 
-enc_cat_cols = ["age", "gender", "procedure_description"]
-# pca = make_pipeline(
-#     PCA(n_components=9)
-# )
-
-X = dataset.drop(columns=["anon_id","order_time_jittered_utc_shifted","resistant", 'Unnamed: 0'])
-if features == 512:
-    X = X.drop(columns=['Unnamed: 0.3', 'Unnamed: 0.2', 'Unnamed: 0.1'])
-X = X.fillna(-9999999)
-X[enc_cat_cols] = X[enc_cat_cols].astype(str)
-
-
-# X = pca.fit_transform(X)
-
-y = dataset["resistant"]
-
-encoder = ColumnTransformer(
-    transformers=[('ordinal', OrdinalEncoder(), enc_cat_cols)],
-    remainder='passthrough' 
+reduce = FEATURE_MAP != "amplitude"
+columns = predictor_columns(dataset, reduce_comorbidities=reduce)
+preprocessor, categorical_positions = build_preprocessor(
+    columns,
+    comorbidity_components=12 if reduce else None,
+    scale_to_pi=True,
+    # The amplitude feature map takes 512 values (9 qubits).
+    output_components=512 if FEATURE_MAP == "amplitude" else None,
 )
+rs = make_sampler(OVERSAMPLE, UNDERSAMPLE, categorical_positions)
 
-if OVERSAMPLE or UNDERSAMPLE:
-    X_ = X.copy()
-    X_[cat_cols] = X_[cat_cols].astype(str)
-    X_rs, y_rs = rs.fit_resample(X_, y)
-    y_rs = y_rs.to_numpy()
-    X_rs = encoder.fit_transform(X_rs)
-    X_rs = scaler.fit_transform(X_rs)
-
-
-
-X = encoder.fit_transform(X)
-X = scaler.fit_transform(X)
-
-# X = np.nan_to_num(X, -9999999)
-
-y=y.to_numpy()
-
-
-
-
-if RESAMPLE:
-    X, y = resample(X, y, n_samples=SAMPLES, replace=False, stratify=y, random_state=42)
-    if OVERSAMPLE or UNDERSAMPLE:
-        X_rs, y_rs = resample(X_rs, y_rs, n_samples=SAMPLES, replace=False, stratify=y_rs, random_state=42)
-
-if OVERSAMPLE or UNDERSAMPLE:
-    X_train, X_test, y_train, y_test = train_test_split(X_rs, y_rs, test_size=0.2, stratify=y_rs, random_state=42)
-else:
-    X_train, X_test, y_train, y_test = train_test_split(X, y, test_size=0.2, stratify=y, random_state=42)
-X_train_us, X_test_us, y_train_us, y_test_us = train_test_split(X, y, test_size=0.2, stratify=y, random_state=42)
 if VERBOSE:
-    print("Completed data preparation (including over/undersampling if applicable) (2/9)")
-
-# In[ ]:
-
-
-
-
+    print("Completed data preparation (2/9)")
 
 # In[19]:
 
@@ -159,7 +101,12 @@ from qiskit.circuit.library import ZZFeatureMap
 from qiskit.circuit.library import efficient_su2
 from qiskit_machine_learning.circuit.library import raw_feature_vector
 
-num_features = X_train.shape[1]
+# Number of values the preprocessor hands to the circuit: 512 PCA components for
+# the amplitude map, otherwise the inputs with the comorbidities reduced to 12.
+if FEATURE_MAP == "amplitude":
+    num_features = 512
+else:
+    num_features = len(columns) - len(comorbidity_columns(columns)) + 12
 
 if FEATURE_MAP == "efficientsu2":
     reps = 1
@@ -170,12 +117,6 @@ elif FEATURE_MAP == "zz":
 
     feature_map = ZZFeatureMap(num_features)  
 elif FEATURE_MAP == "amplitude":
-    pca = PCA(n_components=512)
-    X_train = pca.fit_transform(X_train)
-    X_test = pca.transform(X_test)
-    X_train_us = pca.transform(X_train_us)
-    X_test_us = pca.transform(X_test_us)
-
     feature_map = raw_feature_vector(512)
 else:
     raise ValueError("Invalid feature map! Please check spelling.")
@@ -279,7 +220,10 @@ if VERBOSE:
     print("Starting training! (7/9)")
 
 start = time.time()
-vqc.fit(X_train, y_train)
+vqc, preprocessor = fit_model(
+    vqc, preprocessor, train, columns, sampler=rs,
+    max_rows=SAMPLES if RESAMPLE else None,
+)
 elapsed = time.time() - start
 
 if VERBOSE:
@@ -291,6 +235,10 @@ if VERBOSE:
 
 if AUTO_SAVE:
     vqc.to_dill(f"QML Models/{MODEL_CODE}.model")
+    # qml_evaluation.py needs the preprocessor fitted on the same training rows.
+    import pickle
+    with open(f"QML Models/{MODEL_CODE}.preprocessor", "wb") as file:
+        pickle.dump({"preprocessor": preprocessor, "predictor_columns": columns}, file)
     if VERBOSE:
         print("Saved model! (9/9)")
 
